@@ -1,0 +1,277 @@
+# Google ドライブの写真・動画と設定シートから、ログイン付きのページを Cloudflare Pages に公開するワークフロー
+#
+# ふだん触るのは Google ドライブだけです：
+#   ふたりのフォルダ … settings（設定シート。ログイン ID・パスワードもここ）、TOP動画/、曲/（任意）、写真のフォルダ
+#   このリポジトリ  … ページの本体（index.html）、ログインの関所（functions/）、変換ツール。書き換え不要
+#
+# 守っていること：
+#   ・ページ・設定・写真の一覧は、ID とパスワードでログインした人にだけ返す（functions/_middleware.js）
+#   ・写真と動画は、ログインした人だけが知る推測できない場所（m/<合言葉>/）に置く
+#   ・パスワードはどこにも書かない（塩を混ぜたハッシュだけを、公開されない関所のコードに埋め込む）
+#   ・元の写真（位置情報入り）はキャッシュにも成果物にも残さない。毎回、変わった分だけドライブから取得して変換し、捨てる
+#   ・公開物を Actions の成果物（誰でもダウンロードできる）にしない。変換と公開を 1 つのジョブで行う
+#   ・鍵（ドライブ・Cloudflare）は、それを使うステップにだけ渡す
+#   ・Actions のログは誰でも見られるので、ファイル名・合言葉を出さない
+#
+# 必要な Secrets（通常は wedding-admin の「新しいページを作る」が自動で登録します）：
+#   GDRIVE_SA_JSON         … Google のサービスアカウントの鍵（JSON の中身をそのまま）
+#   GDRIVE_FOLDER_ID       … ふたりのドライブのフォルダの ID
+#   CLOUDFLARE_API_TOKEN   … Cloudflare の API トークン（権限：Cloudflare Pages の編集）
+#   CLOUDFLARE_ACCOUNT_ID  … Cloudflare のアカウント ID
+#
+# 動くタイミング：
+#   ・運営用リポジトリ（wedding-admin）が 1 時間ごとにドライブを確認し、変わっていたらこのワークフローを動かす
+#   ・main ブランチの tools/・functions/・index.html・このファイルが変わったとき
+#   ・Actions タブの「Run workflow」ボタンを押したとき（すぐ反映したいとき）
+
+name: Build media & deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tools/**'
+      - 'functions/**'
+      - 'index.html'
+      - '.github/workflows/build-and-deploy.yml'
+  workflow_dispatch:
+    inputs:
+      av1:
+        description: 'TOPの動画を AV1 でも書き出す（軽くなるが時間がかかる）'
+        type: boolean
+        default: false
+      full:
+        description: '変更の有無にかかわらず全部作り直す'
+        type: boolean
+        default: false
+
+concurrency:
+  group: pages
+  cancel-in-progress: false   # 実行中の変換は止めず、次の実行は終わるまで待つ
+
+permissions: {}   # 既定は権限なし
+
+jobs:
+  # Secrets が登録済みかを確かめる。未登録なら失敗にせず、次にやることを案内して終わる
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      ready: ${{ steps.c.outputs.ready }}
+    steps:
+      - id: c
+        env:
+          SA: ${{ secrets.GDRIVE_SA_JSON }}
+          FOLDER: ${{ secrets.GDRIVE_FOLDER_ID }}
+          CF: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACC: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          missing=""
+          [ -n "$SA" ] || missing="$missing GDRIVE_SA_JSON"
+          [ -n "$FOLDER" ] || missing="$missing GDRIVE_FOLDER_ID"
+          [ -n "$CF" ] || missing="$missing CLOUDFLARE_API_TOKEN"
+          [ -n "$ACC" ] || missing="$missing CLOUDFLARE_ACCOUNT_ID"
+          if [ -z "$missing" ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+          echo "::notice::まだ設定の途中です。Secrets に$missing を登録してから、もう一度「Run workflow」を押してください"
+          {
+            echo "## まだ設定の途中です"
+            echo ""
+            echo "Settings → Secrets and variables → Actions に、次の Secret を登録してください（運営者ガイド参照。通常は wedding-admin の「新しいページを作る」が自動で登録します）。"
+            echo ""
+            for m in $missing; do echo "- \`$m\`"; done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build-and-deploy:
+    needs: check
+    if: ${{ needs.check.outputs.ready == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    env:
+      RCLONE_CONFIG_GDRIVE_TYPE: drive
+      RCLONE_CONFIG_GDRIVE_SCOPE: drive.readonly
+      RCLONE_CONFIG_GDRIVE_SKIP_GDOCS: 'true'
+      RCLONE_CONFIG_GDRIVE_SKIP_SHORTCUTS: 'true'
+      WEDDING_MAX_MB: '24'   # Cloudflare Pages は 1 ファイル 25MiB まで
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Cloudflare Pages のプロジェクト（無ければ作る）と、公開 URL を調べる
+      - name: Cloudflare project
+        id: cf
+        env:
+          CF: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACC: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PROJECT: ${{ vars.CF_PROJECT || github.event.repository.name }}
+        run: |
+          p=$(echo "$PROJECT" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9-]/-/g' | cut -c1-58)
+          api="https://api.cloudflare.com/client/v4/accounts/$ACC/pages/projects"
+          if ! res=$(curl -fsS -H "Authorization: Bearer $CF" "$api/$p" 2>/dev/null); then
+            res=$(curl -fsS -X POST -H "Authorization: Bearer $CF" -H "Content-Type: application/json" \
+                  -d "{\"name\":\"$p\",\"production_branch\":\"main\"}" "$api") \
+              || { echo "::error::Cloudflare Pages のプロジェクトを作れませんでした。CLOUDFLARE_API_TOKEN の権限（Cloudflare Pages：編集）と CLOUDFLARE_ACCOUNT_ID を確かめてください"; exit 1; }
+            echo "Cloudflare Pages のプロジェクト $p を作りました"
+          fi
+          sub=$(echo "$res" | python3 -c "import json,sys;print(json.load(sys.stdin)['result']['subdomain'])")
+          echo "project=$p" >> "$GITHUB_OUTPUT"
+          echo "url=https://$sub/" >> "$GITHUB_OUTPUT"
+
+      - name: Install ffmpeg and rclone
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg rclone
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      - name: Install Python packages
+        run: pip install --upgrade 'pillow>=11.3,<13' 'pillow-heif>=0.18,<2' 'openpyxl>=3.1,<4'
+
+      # 前回の変換結果だけを戻す。元の写真は入っていない
+      - name: Restore converted media
+        if: ${{ !inputs.full }}
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            media
+            .state
+          key: media-none
+          restore-keys: media-
+
+      - name: List Google Drive
+        env:
+          RCLONE_CONFIG_GDRIVE_ROOT_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+          RCLONE_CONFIG_GDRIVE_SERVICE_ACCOUNT_CREDENTIALS: ${{ secrets.GDRIVE_SA_JSON }}
+        run: |
+          rclone lsjson gdrive: -R --files-only --hash --fast-list -q > listing.json
+          count=$(python -c "import json;print(len(json.load(open('listing.json'))))")
+          echo "ドライブのファイル数：$count"
+          if [ "$count" = "0" ]; then
+            echo "::error::ドライブのフォルダが空か、サービスアカウントに共有されていません（運営者ガイド参照）"
+            echo "## ドライブのフォルダが見つかりません" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+      # 設定シート（Google スプレッドシートでも .xlsx でもよい）を取得する
+      - name: Download settings sheet
+        env:
+          RCLONE_CONFIG_GDRIVE_ROOT_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+          RCLONE_CONFIG_GDRIVE_SERVICE_ACCOUNT_CREDENTIALS: ${{ secrets.GDRIVE_SA_JSON }}
+        run: |
+          remote='gdrive,skip_gdocs=false,export_formats=xlsx:'
+          rclone lsjson "$remote" --files-only --max-depth 1 -q > top.json
+          name=$(python tools/build_config.py --pick top.json)
+          rm -f top.json
+          if [ -n "$name" ]; then rclone copyto "${remote}${name}" settings.xlsx -q && echo "設定シートを取得しました"; else echo "設定シートはまだありません"; fi
+
+      - name: Plan
+        run: python tools/prepare_media.py --listing listing.json --plan ${{ !inputs.full && '--incremental' || '' }} ${{ inputs.av1 && '--av1' || '' }} > plan.txt
+
+      # 変わったフォルダ・ファイルだけ取得する（取得した元の写真は、このジョブが終わると消える）
+      - name: Download changed files
+        env:
+          RCLONE_CONFIG_GDRIVE_ROOT_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+          RCLONE_CONFIG_GDRIVE_SERVICE_ACCOUNT_CREDENTIALS: ${{ secrets.GDRIVE_SA_JSON }}
+        run: |
+          mkdir -p raw
+          n=0
+          while IFS=$'\t' read -r src dst; do
+            [ -n "$src" ] || continue
+            rclone copyto "gdrive:$src" "raw/$dst" --transfers 8 -q
+            n=$((n + 1))
+          done < plan.txt
+          echo "取得：$n 件のフォルダ・ファイル / $(du -sh raw | cut -f1)"
+
+      - name: Convert photos and videos
+        run: python tools/prepare_media.py --listing listing.json --quiet ${{ !inputs.full && '--incremental' || '' }} ${{ inputs.av1 && '--av1' || '' }}
+
+      # 設定シート → config.json と、ログインの認証情報（functions/_auth.js。パスワードそのものは入らない）
+      - name: Read settings sheet
+        env:
+          SITE_SECRET: ${{ secrets.GDRIVE_FOLDER_ID }}
+        run: |
+          rm -rf dist && mkdir dist
+          cp index.html dist/
+          echo "## 公開ページ：${{ steps.cf.outputs.url }}" >> "$GITHUB_STEP_SUMMARY"
+          python tools/build_config.py --settings settings.xlsx --listing listing.json --out dist/config.json \
+            --html dist/index.html --url "${{ steps.cf.outputs.url }}" --gha --summary "$GITHUB_STEP_SUMMARY" \
+            --auth-out functions/_auth.js --token-out .media-token
+          echo "::add-mask::$(cat .media-token)"
+
+      - name: Remove original files
+        if: ${{ always() }}
+        run: rm -rf raw listing.json plan.txt settings.xlsx
+
+      - name: Assemble site
+        id: site
+        run: |
+          token=$(cat .media-token)
+          mkdir -p media "dist/m/$token" dist/media
+          cp -r media "dist/m/$token/"
+          # 写真の一覧はログインした人にだけ返す場所へ。LINE 用のサムネイルは設定で許可したときだけ外から見える
+          [ -f "dist/m/$token/media/manifest.json" ] && mv "dist/m/$token/media/manifest.json" dist/media/
+          [ -f media/ogp.jpg ] && cp media/ogp.jpg dist/media/
+          # 写真・動画（m/ の下）は関所を通さずに配信する（無料枠の節約）
+          echo '{"version":1,"include":["/*"],"exclude":["/m/*"]}' > dist/_routes.json
+          printf '/*\n  X-Robots-Tag: noindex, nofollow\n/m/*\n  Cache-Control: public, max-age=31536000, immutable\n' > dist/_headers
+          printf 'User-agent: *\nDisallow: /\n' > dist/robots.txt
+          # 404.html が無いと、存在しない URL にページ本体を返してしまう（Cloudflare Pages の仕様）。必ず置く
+          printf '<!doctype html><meta charset="utf-8"><meta name="robots" content="noindex"><title>Not found</title><p style="font-family:serif;text-align:center;margin-top:20vh">ページが見つかりません。<a href="/">トップへ</a></p>\n' > dist/404.html
+          # Cloudflare Pages の上限：1 ファイル 25MiB、1 サイト 20,000 ファイル
+          big=$(find dist -type f -size +25M | wc -l)
+          if [ "$big" -gt 0 ]; then echo "::error::25MB を超えるファイルが $big 件あります（長い動画は YouTube の限定公開へ）"; exit 1; fi
+          files=$(find dist -type f | wc -l)
+          total=$(du -sm dist | cut -f1)
+          echo "サイト全体：${total}MB / ${files} ファイル"
+          echo "- サイト全体：${total}MB・${files} ファイル（上限 20,000 ファイル）" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$files" -gt 19500 ]; then echo "::error::ファイル数が上限（20,000）に近すぎます"; exit 1; fi
+          # 今の公開内容と同じなら公開しない（比較相手は公開中のサイトの build.txt。ログインの設定も比較に含める）
+          hash=$( { (cd dist && find . -type f -not -path './media/manifest.json' -print0 | sort -z | xargs -0 sha256sum); grep -sv '"generated"' media/manifest.json; sha256sum functions/*.js; } | sha256sum | cut -c1-24 )
+          echo "$hash" > dist/build.txt
+          live=$(curl -fsS "${{ steps.cf.outputs.url }}build.txt" 2>/dev/null || true)
+          if [ "$hash" = "$live" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"; echo "公開中の内容と同じため、公開はスキップします"
+            echo "- 変更なし（公開中のページと同じ）" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+          # 次回の差分判定用に、変換結果が変わったときだけキャッシュを保存する
+          key=$( { find media -type f -printf '%P %s\n' | sort; grep -sv '"generated"' media/manifest.json; } | sha256sum | cut -c1-24 )
+          echo "cache_key=$key" >> "$GITHUB_OUTPUT"
+          if [ "$key" = "$(cat .state/key 2>/dev/null)" ]; then echo "save=false" >> "$GITHUB_OUTPUT"; else echo "save=true" >> "$GITHUB_OUTPUT"; fi
+          mkdir -p .state && echo "$key" > .state/key
+
+      - name: Save converted media for next run
+        if: ${{ steps.site.outputs.save == 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            media
+            .state
+          key: media-${{ steps.site.outputs.cache_key }}-${{ github.run_id }}
+
+      - name: Deploy to Cloudflare Pages
+        if: ${{ steps.site.outputs.changed == 'true' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          # ログにファイル名を出さないよう、結果だけを表示する
+          if npx --yes wrangler@4 pages deploy dist --project-name "${{ steps.cf.outputs.project }}" --branch main --commit-dirty=true > deploy.log 2>&1; then
+            grep -E "Success|Deployment complete|Uploaded" deploy.log | tail -3 || true
+            echo "- 公開しました（数十秒で反映）" >> "$GITHUB_STEP_SUMMARY"
+          else
+            grep -viE "\.(avif|webp|jpg|jpeg|png|mp4|m4a)" deploy.log | tail -20
+            echo "::error::Cloudflare Pages への公開に失敗しました"
+            exit 1
+          fi
+
+      - name: Clean up
+        if: ${{ always() }}
+        run: rm -f .media-token functions/_auth.js deploy.log
