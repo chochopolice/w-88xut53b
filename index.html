@@ -506,7 +506,7 @@ const GALLERIES = {
    auto:'groom' / auto:'bride' … AIが動画内の人物を検出して自動で追従します。
        白いドレスの明るさで新郎・新婦を見分けます。検出できない間は x,y,w,h を使います。
    track:[{t:秒,x,y,w,h},…] … 時間ごとに手動で位置を指定することもできます。
-   petals:true … 花びらを降らせます。
+   :true … 花びらを降らせます。
    ===================================================================== */
 const SCENES = [
   {
@@ -527,7 +527,7 @@ const SCENES = [
     ]
   },
   {
-    id: 'chapel', en: 'The Chapel', ja: '挙式会場', video: 'media/videos/chapel.mp4', draw: 'chapel', petals: true,
+    id: 'chapel', en: 'The Chapel', ja: '挙式会場', video: 'media/videos/chapel.mp4', draw: 'chapel', petals: false,
     hotspots: [
       { label: 'Groom', ja: '新郎', go: '#/profile/groom', auto: 'groom', x: .425, y: .53, w: .062, h: .38, pin: [.5, 0] },
       { label: 'Bride', ja: '新婦', go: '#/profile/bride', auto: 'bride', x: .5, y: .53, w: .098, h: .38, pin: [.5, 0] },
