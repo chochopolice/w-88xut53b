@@ -6,7 +6,7 @@
 <!-- 家族・友人向けの限定公開ページ：検索エンジンに載せない -->
 <meta name="robots" content="noindex, nofollow">
 <title>Taro &amp; Hanako | Our Wedding in Guam</title>
-<meta name="description" content="グアムで挙げた結婚式の写真と動画をまとめました。">
+<meta name="description" content="グアムで挙げた挙式の写真と動画をまとめました。">
 <meta name="theme-color" content="#fbfaf8">
 <!--
   LINE などで URL を送ったときのサムネイル（OGP）。
@@ -16,7 +16,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Our Wedding in Guam">
 <meta property="og:title" content="Taro &amp; Hanako | Our Wedding in Guam">
-<meta property="og:description" content="グアムで挙げた結婚式の写真と動画をまとめました。">
+<meta property="og:description" content="グアムで挙げた挙式の写真と動画をまとめました。">
 <meta property="og:url" content="https://example.github.io/wedding/">
 <meta property="og:image" content="https://example.github.io/wedding/media/ogp.jpg">
 <meta property="og:image:width" content="1200">
@@ -441,7 +441,7 @@ const SITE = {
   date: '2026.00.00',
   place: 'Guam',
   greeting: [
-    'このたび私たちは、グアムの海を望むチャペルで結婚式を挙げました。',
+    'このたび私たちは、グアムの海を望むチャペルで挙式を挙げました。',
     '遠い場所での式となりましたが、いつも支えてくださる皆さまにも',
     'あの日の空気を少しでもお届けしたくて、このページをつくりました。',
     'お時間のあるときに、ゆっくりご覧いただけたら嬉しいです。'
@@ -454,17 +454,17 @@ const SITE = {
    ===================================================================== */
 const PROFILES = {
   groom: {
-    role: 'Groom', roleJa: '新郎', nameEn: 'Taro Yamada', nameJa: '山田 太郎',
+    role: 'Groom', roleJa: '新郎', nameEn: 'Toshiyuki Oosawa', nameJa: '大澤　俊将',
     portrait: 'media/photos/groom/profile.jpg',
-    details: [['Birthday', '19XX年X月X日'], ['Hometown', '〇〇県〇〇市'], ['Job', '会社員'], ['Hobby', 'ここに趣味を入れます'], ['Favorite', 'ここに好きなものを入れます']],
-    message: 'ここに新郎からのメッセージが入ります。来てくださった方、遠くから見守ってくださった方への言葉などを書いてください。',
+    details: [['Birthday', '1987年9月2日'], ['Hometown', '鹿児島県姶良市'], ['Job', '会社員'], ['Hobby', '旅行'], ['Favorite', '日本酒']],
+    message: '2人だけの挙式をグアムで挙げました。最高の時間を過ごしました。',
     gallery: 'groom'
   },
   bride: {
-    role: 'Bride', roleJa: '新婦', nameEn: 'Hanako Yamada', nameJa: '山田 花子',
+    role: 'Bride', roleJa: '新婦', nameEn: 'Yuki Oosawa', nameJa: '大澤　裕希',
     portrait: 'media/photos/bride/profile.jpg',
-    details: [['Birthday', '19XX年X月X日'], ['Hometown', '〇〇県〇〇市'], ['Job', '会社員'], ['Hobby', 'ここに趣味を入れます'], ['Favorite', 'ここに好きなものを入れます']],
-    message: 'ここに新婦からのメッセージが入ります。ドレスやブーケのこだわり、当日の思い出などを書いてください。',
+    details: [['Birthday', '1988年6月14日'], ['Hometown', '東京都江戸川区'], ['Job', '会社員'], ['Hobby', 'ウォーキング'], ['Favorite', 'コスメ']],
+    message: 'パールを髪に散らばせて憧れのマーメイドドレスで式を挙げられました。',
     gallery: 'bride'
   }
 };
@@ -479,7 +479,7 @@ const PROFILES = {
 const GALLERIES = {
   'ceremony': {
     en: 'Ceremony', ja: '挙式', group: 'The Chapel', hue: 38,
-    lead: 'チャペルでの挙式の様子です。入場から退場、フラワーシャワーまで。',
+    lead: 'チャペルでの挙式の様子です。リムジン車内から退場、フラワーシャワーまで。',
     photos: 12, videos: ['media/videos/ceremony/digest.mp4'],
     captions: ['入場', '新郎の待つ祭壇へ', '誓いの言葉', '指輪の交換', 'ベールアップ', '誓いのキス', '結婚証明書へのサイン', 'ふたりで退場', 'フラワーシャワー', 'チャペルの前で', '海を背景に', '家族と']
   },
