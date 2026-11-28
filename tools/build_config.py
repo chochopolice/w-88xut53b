@@ -26,6 +26,7 @@ from common import canon, caption_key  # 同じフォルダの common.py
 WARN: list[str] = []
 LOGIN: dict = {}   # ログイン ID とパスワード（config.json には絶対に入れない）
 NOTES: list[str] = []   # 間違いではないお知らせ
+GAL_REMAP: dict[str, str] = {}   # 設定シートのフォルダ名 → 実際のドライブのフォルダ（見出しが同じで名前だけ違うとき）
 GHA = False
 
 SHEETS = {
@@ -107,6 +108,34 @@ def folder_id(v) -> str:
     return canon(Path(norm(v)).stem if norm(v).lower().endswith((".mp4", ".mov", ".m4v")) else norm(v))
 
 
+def gal_id(v) -> str:
+    """ギャラリーを指す名前（クリック範囲の行き先・キャプション）。フォルダ名の読み替えも反映する"""
+    g = folder_id(v)
+    return GAL_REMAP.get(g, g)
+
+
+VIDEO_EXT = (".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm", ".3gp", ".mts")
+
+
+def cover_key(gid: str, v, files: list[str] | None, where: str) -> str:
+    """ギャラリーの表紙にする写真（ファイル名か、撮影日時順の番号）→ ページが使う鍵。ファイル名そのものは公開しない"""
+    which = norm(v)
+    if not which:
+        return ""
+    if which.isdigit():
+        return f"#{int(which)}" if int(which) >= 1 else ""
+    if files is not None:
+        want = unicodedata.normalize("NFC", Path(which).stem).strip().lower()
+        hit = [f for f in files if unicodedata.normalize("NFC", Path(f).stem).strip().lower() == want]
+        if not hit:
+            warn(f"{where}：「{which}」がフォルダの中に見つかりません（最初の写真を表紙にします）")
+            return ""
+        if all(Path(f).suffix.lower() in VIDEO_EXT for f in hit):
+            warn(f"{where}：「{which}」は動画です。表紙には写真を指定してください（最初の写真を表紙にします）")
+            return ""
+    return caption_key(gid, which)
+
+
 def build(settings: Path | None, drive: dict) -> dict:
     """drive = {"galleries": {名前: ドライブでのフォルダ名}, "scenes": {名前: 動画のファイル名}}（一覧が無ければ空）"""
     cfg: dict = {}
@@ -156,13 +185,30 @@ def build(settings: Path | None, drive: dict) -> dict:
 
     # ---- ギャラリー
     gals, seen, missing = [], set(), []
+    # 設定シートのフォルダ名がドライブに無く、見出し（英語・日本語）と同じ名前のフォルダがドライブにあれば、それを使う
+    # 例：シートは「新婚旅行／Honeymoon」、ドライブのフォルダは「honeymoon」
+    sheet_ids = {folder_id(r[0]) for _, r in rows(wb, "gallery") if norm(r[0])}
     for i, r in rows(wb, "gallery"):
         gid = folder_id(r[0])
+        if not norm(r[0]) or not dg or gid in dg:
+            continue
+        for label in (r[1], r[2]):
+            cand = folder_id(label) if norm(label) else ""
+            if cand and cand in dg and cand not in sheet_ids and cand not in GAL_REMAP.values():
+                GAL_REMAP[gid] = cand
+                NOTES.append(f"ギャラリー {i} 行目：フォルダ「{norm(r[0])}」がドライブに無いため、見出しと同じ名前のフォルダ「{dg[cand]}」を使いました")
+                break
+    for i, r in rows(wb, "gallery"):
+        gid = gal_id(r[0])
         if gid in seen:
             warn(f"ギャラリー {i} 行目：「{gid}」が 2 回出てきます（2 回目は無視します）")
             continue
         seen.add(gid)
-        gals.append({"id": gid, "en": text(r[1]) or gid, "ja": text(r[2]), "group": text(r[3]) or "Gallery", "lead": text(r[4])})
+        g = {"id": gid, "en": text(r[1]) or gid, "ja": text(r[2]), "group": text(r[3]) or "Gallery", "lead": text(r[4])}
+        cover = cover_key(gid, r[5], drive.get("files", {}).get(gid), f"ギャラリー {i} 行目「表紙の写真」")
+        if cover:
+            g["cover"] = cover
+        gals.append(g)
         if dg and gid not in dg:
             missing.append(norm(r[0]))
     if missing:
@@ -219,7 +265,7 @@ def build(settings: Path | None, drive: dict) -> dict:
         if sid not in sids:
             warn(f"{where}：「{norm(r[0])}」は TOPシーン にありません")
             continue
-        go = folder_id(r[3]) if norm(r[3]) else ""
+        go = gal_id(r[3]) if norm(r[3]) else ""
         if not go:
             warn(f"{where}：「開くページ」が空です")
             continue
@@ -240,7 +286,7 @@ def build(settings: Path | None, drive: dict) -> dict:
     # ---- キャプション（ファイル名か、撮影日時順の番号）
     caps: dict[str, dict[str, str]] = {}
     for i, r in rows(wb, "caption"):
-        gid = folder_id(r[0])
+        gid = gal_id(r[0])
         which, cap = norm(r[1]), text(r[2])
         if not which or not cap:
             continue
@@ -290,7 +336,7 @@ def build(settings: Path | None, drive: dict) -> dict:
 
 def drive_contents(listing: Path | None) -> dict:
     """ドライブの一覧から、写真のフォルダと TOP の動画を読み取る"""
-    out = {"galleries": {}, "scenes": {}}
+    out = {"galleries": {}, "scenes": {}, "files": {}}
     if not listing or not listing.exists():
         return out
     for e in json.loads(listing.read_text("utf-8")):
@@ -303,6 +349,7 @@ def drive_contents(listing: Path | None) -> dict:
                 out["scenes"][canon(Path(parts[1]).stem)] = parts[1]
         elif role != "bgm":
             out["galleries"].setdefault(role, parts[0])
+            out["files"].setdefault(role, []).append(parts[1])
     return out
 
 
