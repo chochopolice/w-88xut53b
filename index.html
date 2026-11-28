@@ -648,7 +648,7 @@ function applyConfig(cfg) {
     for (const k of Object.keys(GALLERIES)) delete GALLERIES[k];
     for (const g of cfg.galleries) {
       const o = old[g.id] || {};
-      GALLERIES[g.id] = { ...o, en: g.en || o.en || g.id, ja: g.ja ?? o.ja ?? '', group: g.group || o.group || 'Gallery', lead: g.lead ?? o.lead ?? '', hue: o.hue ?? hueOf(g.id), photos: o.photos ?? 6, videos: o.videos, captions: o.captions };
+      GALLERIES[g.id] = { ...o, en: g.en || o.en || g.id, ja: g.ja ?? o.ja ?? '', group: g.group || o.group || 'Gallery', lead: g.lead ?? o.lead ?? '', cover: g.cover || o.cover, hue: o.hue ?? hueOf(g.id), photos: o.photos ?? 6, videos: o.videos, captions: o.captions };
     }
   }
   CAPTIONS = cfg.captions || {};
@@ -1845,7 +1845,11 @@ function buildHome() {
     idx.append(mk('div', { class: 'cards' }, ids.map(galleryCard)));
   });
 }
-const coverItem = id => galleryItems(id).find(it => it.type !== 'video');
+function coverItem(id) {
+  const items = galleryItems(id), c = GALLERIES[id]?.cover;
+  const pick = !c ? null : c[0] === '#' ? items[parseInt(c.slice(1), 10) - 1] : items.find(it => it.k === c);
+  return pick && pick.type !== 'video' ? pick : items.find(it => it.type !== 'video');
+}
 function galleryCard(id) {
   const g = GALLERIES[id], items = galleryItems(id);
   const a = mk('a', { class: 'card reveal', href: `#/gallery/${id}` });
